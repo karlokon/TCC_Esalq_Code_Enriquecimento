@@ -1,0 +1,84 @@
+# -*- coding: latin-1 -*-
+#pip install pandas numpy datetime
+import numpy as np
+import pandas as pd
+from datetime import datetime
+inicio = datetime.now()
+print("Ini­cio:", inicio.strftime("%d/%m/%Y %H:%M:%S"))
+# Parâmetros de base de dados de faturamentos para saída com base de dados de trocas de Hidros
+Entrada1 = "Trocas12m_medidoTurbo.csv"
+Entrada2 = "diretoriaK_CAD_100k.csv" # Empresa "diretoriaK_CAD_HIDROMETRO-10122025.csv"
+Saida2 = "Trocas12m_medido_agregadoSGH_K2.csv" # Empresa "Trocas12m_medido_agregadoSGH_K.csv"
+#%% Carrega BD Intermediario de Faturamento
+DadosColetados = pd.read_csv(
+    Entrada1,
+    sep=';', encoding='latin-1', decimal=',',
+    lineterminator='\n', low_memory=False)
+DadosColetados.columns = (DadosColetados.columns
+                          .str.replace('\ufeff', '', regex=False)
+                          .str.replace('\r', '', regex=False)
+                          .str.strip())
+# prepara os tipos de dados do dataframe
+DadosColetados['DATA_TROCA'] = pd.to_datetime(
+    DadosColetados['DATA_TROCA'].astype(str).str.strip(),
+    format='%d/%m/%y',  # fixo
+    errors='coerce')
+DadosColetados = DadosColetados.dropna(subset=['DATA_TROCA'])
+""""ajusta as colunas em para dados numéricos"""
+colunasSelecionadas = [
+    'RAZAO_CONSUMO', 'ADICIONADO_MENSAL',
+    'MEDIA_CONSUMO_ANTERIOR', 'MEDIANA_CONSUMO_ANTERIOR',
+    'MEDIA_CONSUMO_POSTERIOR', 'MEDIANA_CONSUMO_POSTERIOR']
+for col in colunasSelecionadas:
+    if col in DadosColetados.columns:
+        DadosColetados[col] = pd.to_numeric(DadosColetados[col], errors='coerce')
+#%% Carrega BD Hidros DataCenter
+ColunasSelecionadasHidros = [
+    'ID_HIDROMETRO', 'ANO_FABRICACAO_HIDRO',
+    'TP_CLASSE_METROLOGICA', 'CD_FABRICANTE_HIDROMETRO']
+dtype_hidros = {'ID_HIDROMETRO': str, 'TP_CLASSE_METROLOGICA': str,
+    'CD_FABRICANTE_HIDROMETRO': str}
+HidrometrosTudo = pd.read_csv(
+    Entrada2, sep=';', encoding='latin-1', decimal=',',
+    lineterminator='\n', low_memory=False, usecols=ColunasSelecionadasHidros,
+    dtype=dtype_hidros)
+HidrometrosTudo.columns = (HidrometrosTudo.columns
+                          .str.replace('\ufeff', '', regex=False)
+                          .str.replace('\r', '', regex=False)
+                          .str.strip())
+#%% reduz tamanho do BD de Hidrometros para poupar processamento com merge
+hidros_necessarios = np.union1d(DadosColetados['HIDROMETRO_ANTERIOR'].unique(),
+    DadosColetados['HIDROMETRO_POSTERIOR'].unique())
+HidrometrosTudo = HidrometrosTudo[HidrometrosTudo['ID_HIDROMETRO']
+    .isin(hidros_necessarios)].copy()
+HidrometrosTudo = (HidrometrosTudo
+    .drop_duplicates('ID_HIDROMETRO', keep='last').copy())
+HidrometrosTudo['ANO_FABRICACAO_HIDRO'] = pd.to_numeric(
+    HidrometrosTudo.get('ANO_FABRICACAO_HIDRO', pd.Series(dtype='float64')), errors='coerce')
+#%% HidroAnterior em DadosColetados - converte ID_HIDROMETRO em HidrometrosTudo para HIDROMETRO_ANTERIOR"""
+HidrometrosTudo = HidrometrosTudo.rename(columns={'ID_HIDROMETRO': 'HIDROMETRO_ANTERIOR'})
+DadosColetados = pd.merge(DadosColetados, HidrometrosTudo,
+                    how='left', on='HIDROMETRO_ANTERIOR')
+DadosColetados = DadosColetados.rename(columns={'ANO_FABRICACAO_HIDRO':'ANO_HIDRO_ANTERIOR',
+    'TP_CLASSE_METROLOGICA':'CLASSE_HIDRO_ANTERIOR',
+    'CD_FABRICANTE_HIDROMETRO': 'FABRICANTE_HIDRO_ANTERIOR'})
+#%% HidroPosterior em DadosColetados - converte HIDROMETRO_ANTERIOR em HidrometrosTudo para HIDROMETRO_POSTERIOR
+HidrometrosTudo = HidrometrosTudo.rename(columns={'HIDROMETRO_ANTERIOR':'HIDROMETRO_POSTERIOR'})
+DadosColetados = pd.merge(DadosColetados, HidrometrosTudo,
+                          how='left', on='HIDROMETRO_POSTERIOR')
+DadosColetados = DadosColetados.rename(columns={'ANO_FABRICACAO_HIDRO':'ANO_HIDRO_POSTERIOR',
+    'TP_CLASSE_METROLOGICA':'CLASSE_HIDRO_POSTERIOR',
+    'CD_FABRICANTE_HIDROMETRO': 'FABRICANTE_HIDRO_POSTERIOR'})
+#%% Cria categorias de interesse
+DadosColetados['MUDANCA_CLASSE'] = (
+    DadosColetados['CLASSE_HIDRO_ANTERIOR'].astype(str) + ' para ' +
+    DadosColetados['CLASSE_HIDRO_POSTERIOR'].astype(str))
+DadosColetados['MUDANCA_FABRICANTE'] = (
+    DadosColetados['FABRICANTE_HIDRO_ANTERIOR'].astype(str) + ' para ' +
+    DadosColetados['FABRICANTE_HIDRO_POSTERIOR'].astype(str))
+#%% completo a base de dados: De Faturamento e Cad Hidrometros, cria BD de Trocas e exporta p CSV
+DadosColetados.to_csv(Saida2, index=False, sep=';', encoding='latin-1', decimal=',')
+
+fim = datetime.now()
+print("Fim:", fim.strftime("%d/%m/%Y %H:%M:%S"))
+print(f"Registros gerados: {len(DadosColetados)}")
